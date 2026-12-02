@@ -93,3 +93,22 @@ test("the page served without a token is still a complete page, with one link th
   assert.ok(page.includes("Get my free token"), "the mint link has no label a reader would click");
   assert.ok(page.includes("&lt;token&gt;"), "the tokenless page does not show where the token goes");
 });
+
+test("connectPage attributes /buy/bundle with ?src=connect.bundle and optional &tenant=<anon>", () => {
+  const i = src.indexOf("function connectPage(");
+  assert.ok(i > 0);
+  const end = src.indexOf("\n}\n", i) + 3;
+  const pageSrc = src
+    .slice(i, end)
+    .replace("function connectPage(base: string, token: string, acquisition = \"unattributed\"): string {", "function connectPage(base, token, acquisition = \"unattributed\") {");
+  const esc = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const connectPage = new Function("SERVERS", "CONNECT_CSS", "GUIDE", "esc", `${pageSrc}\nreturn connectPage;`)({ invoice: {} }, "", "https://mcp.zovo.one/guide", esc);
+
+  const withoutToken = connectPage("https://mcp.zovo.one", "");
+  assert.ok(withoutToken.includes('href="https://mcp.zovo.one/buy/bundle?src=connect.bundle"'), "tokenless /mcp/connect must attribute bundle clicks");
+  assert.ok(!withoutToken.includes('href="https://mcp.zovo.one/buy/bundle"'), "no bare unattributed /buy/bundle link");
+
+  const tok = "anon_" + "a".repeat(32);
+  const withToken = connectPage("https://mcp.zovo.one", tok);
+  assert.ok(withToken.includes(`href="https://mcp.zovo.one/buy/bundle?src=connect.bundle&amp;tenant=${tok}"`), "tokenized /mcp/connect must carry both src and tenant");
+});

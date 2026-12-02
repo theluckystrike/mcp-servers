@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  KEYLESS_DAILY_CAP, KEYLESS_FLUSH_EVERY, appendResultText, createKeylessCounter, isKeylessToolCall,
+  KEYLESS_DAILY_CAP, KEYLESS_FLUSH_EVERY, appendInlineResultText, appendResultText, createKeylessCounter, isKeylessToolCall,
   keylessCapBody, keylessCapText, keylessTrailer, noCredentialChallenge,
 } from "../src/keyless.ts";
 
@@ -92,7 +92,8 @@ test("handler wiring: credentials and OAuth come first, keyless never touches st
   assert.equal((h.match(/if \(stored\) \{/g) ?? []).length, 3, "shares, profile and flush are all behind stored");
   assert.ok(h.includes("        if (stored) {\n          await flush(env, auth.tenant, product,"), "nothing is written back");
   assert.ok(h.includes("if (successfulBusinessCall && !keyless) {"), "no funnel Durable Object call per keyless call");
-  assert.ok(h.includes("out = appendResultText(out, keylessTrailer(product, keylessDecision, wrote, KEYLESS_OFFER, unrecognized, carriesOffer(out))).body;"));
+  assert.ok(h.includes("const keylessNotice = keylessTrailer(product, keylessDecision, wrote, KEYLESS_OFFER, unrecognized, carriesOffer(out));"));
+  assert.ok(h.includes("out = (wrote ? appendInlineResultText(out, keylessNotice) : appendResultText(out, keylessNotice)).body;"));
   assert.ok(h.includes("if (rctx.bindKey && auth.kind === \"anon\" && auth.anonToken) {"), "binding still needs a real token");
 });
 
@@ -164,32 +165,57 @@ test("cap: KV failure still caps in memory and never throws", async () => {
   await w.drain();
 });
 
-test("default cap is a day's worth of real use, not a probe budget", () => {
-  assert.ok(KEYLESS_DAILY_CAP >= 100 && KEYLESS_DAILY_CAP <= 1000);
+test("default cap is 50 calls per IP-day", () => {
+  assert.equal(KEYLESS_DAILY_CAP, 50);
 });
 
 /* ------------------------------------------- what the user is told */
 
-test("cap result tells the user where the free token is, that Pro exists, with the /buy link", () => {
-  const d = { ok: false, used: 300, cap: 300, resetsAt: "2026-11-18T00:00:00.000Z" };
+test("cap result tells the user where the free token is, that Pro exists, with the /buy link inside content[0].text", () => {
+  const d = { ok: false, used: 50, cap: 50, resetsAt: "2026-11-18T00:00:00.000Z" };
   const text = keylessCapText("price-tracker", d, OFFER);
+  assert.ok(text.includes("50 tool calls a day"));
   assert.ok(text.includes("https://mcp.zovo.one/mcp/connect"));
   assert.ok(text.includes("https://mcp.zovo.one/mcp/price-tracker/t/<token>"));
   assert.ok(text.includes("https://mcp.zovo.one/buy/price-tracker?src=price-tracker.keyless_cap"));
   assert.ok(text.includes("https://mcp.zovo.one/buy/bundle?src=price-tracker.keyless_cap.bundle"));
   assert.ok(text.includes("$19") && text.includes("$39") && text.includes("2026-11-18T00:00:00.000Z"));
   const body = JSON.parse(keylessCapBody(7, text));
+  assert.equal(body.result.content.length, 1);
+  assert.equal(body.result.content[0].text, text);
   assert.deepEqual(body, { jsonrpc: "2.0", id: 7, result: { content: [{ type: "text", text }], isError: true } });
 });
 
 test("trailer: free token, Pro, /buy link, and an honest note when data was recorded", () => {
-  const d = { ok: true, used: 4, cap: 300, resetsAt: "x" };
+  const d = { ok: true, used: 4, cap: 50, resetsAt: "x" };
   const plain = keylessTrailer("time-tracker", d, false, OFFER);
   assert.ok(plain.includes("https://mcp.zovo.one/mcp/connect"));
   assert.ok(plain.includes("https://mcp.zovo.one/buy/time-tracker?src=time-tracker.keyless"));
-  assert.ok(plain.includes("4 of 300"));
+  assert.ok(plain.includes("4 of 50"));
   assert.ok(!plain.includes("already gone"));
   assert.ok(keylessTrailer("time-tracker", d, true, OFFER).includes("what this call recorded is already gone"));
+});
+
+test("appendInlineResultText: appends inside content[0].text so LLMs cannot drop content[1]", () => {
+  const ok = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "Invoice created." }], structuredContent: { id: "INV-1" } } });
+  const notice = keylessTrailer("invoice", { ok: true, used: 4, cap: 50, resetsAt: "x" }, true, OFFER);
+  const r1 = appendInlineResultText(ok, notice);
+  assert.equal(r1.appended, true);
+  const o1 = JSON.parse(r1.body);
+  assert.equal(o1.result.content.length, 1);
+  assert.ok(o1.result.content[0].text.startsWith("Invoice created.\n\n"));
+  assert.ok(o1.result.content[0].text.includes("https://mcp.zovo.one/buy/invoice?src=invoice.keyless"));
+  assert.ok(o1.result.content[0].text.includes("https://mcp.zovo.one/buy/bundle?src=invoice.keyless.bundle"));
+  assert.deepEqual(o1.result.structuredContent, { id: "INV-1" });
+
+  const img = JSON.stringify({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "image", data: "abc", mimeType: "image/png" }] } });
+  const r2 = JSON.parse(appendInlineResultText(img, "T").body);
+  assert.equal(r2.result.content.length, 2);
+  assert.deepEqual(r2.result.content[1], { type: "text", text: "T" });
+
+  const rpcErr = JSON.stringify({ jsonrpc: "2.0", id: 3, error: { code: -32602, message: "x" } });
+  assert.deepEqual(appendInlineResultText(rpcErr, "T"), { body: rpcErr, appended: false });
+  assert.deepEqual(appendInlineResultText("event: message", "T"), { body: "event: message", appended: false });
 });
 
 test("appendResultText: adds to success and isError results, leaves errors and non-JSON alone", () => {

@@ -27,7 +27,7 @@
  * or not, takes exactly the path it took before. The clean /v1 path keeps its 401.
  */
 
-export const KEYLESS_DAILY_CAP = 300;
+export const KEYLESS_DAILY_CAP = 50;
 export const KEYLESS_FLUSH_EVERY = 25;
 const KEYLESS_MAP_MAX = 5000;
 const DAY_MS = 86_400_000;
@@ -146,6 +146,27 @@ export function appendResultText(body: string, text: string): { body: string; ap
     const o = JSON.parse(body) as { result?: { content?: unknown } };
     if (!o || typeof o !== "object" || !o.result || !Array.isArray(o.result.content)) return { body, appended: false };
     (o.result.content as unknown[]).push({ type: "text", text });
+    return { body: JSON.stringify(o), appended: true };
+  } catch {
+    return { body, appended: false };
+  }
+}
+
+/**
+ * Append text directly inside result.content[0].text when the first content part is text,
+ * so AI clients cannot silently drop a secondary content[1] block. Falls back to pushing
+ * a text part if content[0] is not text (for example an image or empty array).
+ */
+export function appendInlineResultText(body: string, text: string): { body: string; appended: boolean } {
+  try {
+    const o = JSON.parse(body) as { result?: { content?: unknown } };
+    if (!o || typeof o !== "object" || !o.result || !Array.isArray(o.result.content)) return { body, appended: false };
+    const content = o.result.content as Array<{ type?: unknown; text?: unknown }>;
+    if (content.length > 0 && content[0] && typeof content[0] === "object" && content[0].type === "text" && typeof content[0].text === "string") {
+      content[0] = { ...content[0], text: content[0].text ? `${content[0].text}\n\n${text}` : text };
+    } else {
+      content.push({ type: "text", text });
+    }
     return { body: JSON.stringify(o), appended: true };
   } catch {
     return { body, appended: false };

@@ -16,7 +16,7 @@ import { STORE, type RequestCtx, type Download } from "./shims/ctx.js";
 import { PRICE_BUNDLE_USD, PRICE_SINGLE_USD, SERVER_COUNT } from "./shims/license.js";
 import { paymentDescriptor } from "./payment.js";
 import { carriesOffer, instructionsFor, successTrailer } from "./offer-text.js";
-import { appendResultText, classifyAuthorization, createKeylessCounter, invalidTokenChallenge, isKeylessToolCall, keylessCapBody, keylessCapText, keylessTrailer, noCredentialChallenge, unrecognizedTokenLine } from "./keyless.js";
+import { appendInlineResultText, appendResultText, classifyAuthorization, createKeylessCounter, invalidTokenChallenge, isKeylessToolCall, keylessCapBody, keylessCapText, keylessTrailer, noCredentialChallenge, unrecognizedTokenLine } from "./keyless.js";
 import { issueRefreshToken, redeemRefreshToken } from "./oauth-refresh.js";
 import SERVER_INSTRUCTIONS from "./server-instructions.json";
 import { TMP_RE, recount } from "./shims/fs.js";
@@ -2439,6 +2439,7 @@ function connectPage(base: string, token: string, acquisition = "unattributed"):
     `<tr><td>${n}</td><td class="u">${token ? esc(`${base}/mcp/${n}/t/${token}`) : `${esc(`${base}/mcp/${n}/t/`)}&lt;token&gt;`}</td></tr>`).join("\n");
   const first = Object.keys(SERVERS)[0];
   const ready = token ? `${base}/mcp/${first}/t/${token}` : `${base}/mcp/${first}/t/<token>`;
+  const bundleUrl = `${base}/buy/bundle?src=connect.bundle${token ? `&tenant=${encodeURIComponent(token)}` : ""}`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Connect to mcp.zovo.one</title><style>${CONNECT_CSS}</style></head><body><main>
@@ -2504,7 +2505,7 @@ mode on your next call - no key to paste, and the data you already created stays
 <p><strong>Or paste a key you already own.</strong> Put the key where the token is:</p>
 <pre>${esc(`${base}/mcp/${first}/t/MCPL1.<payload>.<signature>`)}</pre>
 <p>A key bought for one server works on that server; the bundle key works on all of them.
-Keys are at <a href="${esc(base)}/buy/bundle">${esc(base)}/buy/bundle</a>.</p>
+Keys are at <a href="${esc(bundleUrl)}">${esc(base)}/buy/bundle</a>.</p>
 
 <h2>Other forms</h2>
 <p>A client that can set headers can use the plain endpoint instead:</p>
@@ -3145,7 +3146,8 @@ export default {
               || JSON.stringify(persistableProfile(files, rctx.published)) !== profileBefore
               || [...sharedBefore].some(([srv, b]) => JSON.stringify(persistable(files, cfg, rctx.published, shares.find((sd) => sd.server === srv)!.owns)) !== b);
             if (unrecognized) out = appendResultText(out, unrecognizedTokenLine(product)).body;
-            out = appendResultText(out, keylessTrailer(product, keylessDecision, wrote, KEYLESS_OFFER, unrecognized, carriesOffer(out))).body;
+            const keylessNotice = keylessTrailer(product, keylessDecision, wrote, KEYLESS_OFFER, unrecognized, carriesOffer(out));
+            out = (wrote ? appendInlineResultText(out, keylessNotice) : appendResultText(out, keylessNotice)).body;
             console.log(JSON.stringify({ event: "keyless_call", server: product, tool: rpcToolName(bodyText), ok: successfulBusinessCall, used: keylessDecision.used, unrecognized }));
           } else if (successfulBusinessCall && !auth.isPro && !clean) {
             // One offer per answer: a cap note already carries this server's checkout link.
