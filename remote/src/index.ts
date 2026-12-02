@@ -17,6 +17,7 @@ import { PRICE_BUNDLE_USD, PRICE_SINGLE_USD, SERVER_COUNT } from "./shims/licens
 import { paymentDescriptor } from "./payment.js";
 import { carriesOffer, instructionsFor, successTrailer } from "./offer-text.js";
 import { appendInlineResultText, appendResultText, classifyAuthorization, createKeylessCounter, invalidTokenChallenge, isKeylessToolCall, keylessCapBody, keylessCapText, keylessTrailer, noCredentialChallenge, unrecognizedTokenLine } from "./keyless.js";
+import { createTelemetryCounter } from "./telemetry.js";
 import { issueRefreshToken, redeemRefreshToken } from "./oauth-refresh.js";
 import SERVER_INSTRUCTIONS from "./server-instructions.json";
 import { TMP_RE, recount } from "./shims/fs.js";
@@ -1120,6 +1121,9 @@ const LOCAL_MAP_MAX = 2000;
 const discoveryCounts = new Map<string, number>();
 /** The keyless free tier's per-address daily counter (keyless.ts), one per isolate. */
 const KEYLESS = createKeylessCounter();
+const TELEMETRY_CAP = createTelemetryCounter(1);
+const TELEMETRY_SERVER_CALLS = createTelemetryCounter(1);
+const TELEMETRY_KEYLESS_CALLS = createTelemetryCounter(5);
 const KEYLESS_OFFER = { priceUsd: PRICE_SINGLE_USD, bundleUsd: PRICE_BUNDLE_USD, serverCount: SERVER_COUNT };
 const rlLocal = new Map<string, { flushed: number; pending: number; at: number }>();
 
@@ -2995,6 +2999,7 @@ export default {
       keylessDecision = await KEYLESS.allow(env.REMOTE_DATA, (p) => ctx.waitUntil(p), req.headers.get("cf-connecting-ip") ?? "unknown");
       if (!keylessDecision.ok) {
         console.log(JSON.stringify({ event: "keyless_capped", server: product }));
+        TELEMETRY_CAP.record(env.REMOTE_DATA, (p) => ctx.waitUntil(p), "keyless_cap_hit", product, req.headers);
         return new Response(keylessCapBody(rpc.id, keylessCapText(product, keylessDecision, KEYLESS_OFFER, unrecognized)),
           { headers: { "content-type": "application/json", "cache-control": "no-store" } });
       }
@@ -3148,6 +3153,7 @@ export default {
             if (unrecognized) out = appendResultText(out, unrecognizedTokenLine(product)).body;
             const keylessNotice = keylessTrailer(product, keylessDecision, wrote, KEYLESS_OFFER, unrecognized, carriesOffer(out));
             out = (wrote ? appendInlineResultText(out, keylessNotice) : appendResultText(out, keylessNotice)).body;
+            TELEMETRY_KEYLESS_CALLS.record(env.REMOTE_DATA, (p) => ctx.waitUntil(p), "keyless_call", product, req.headers);
             console.log(JSON.stringify({ event: "keyless_call", server: product, tool: rpcToolName(bodyText), ok: successfulBusinessCall, used: keylessDecision.used, unrecognized }));
           } else if (successfulBusinessCall && !auth.isPro && !clean) {
             // One offer per answer: a cap note already carries this server's checkout link.
@@ -3194,6 +3200,7 @@ export default {
         }
         if (successfulBusinessCall && !keyless) {
           const observedAt = Date.now();
+          TELEMETRY_SERVER_CALLS.record(env.REMOTE_DATA, (p) => ctx.waitUntil(p), "server_call", product, req.headers, observedAt);
           // Defer all measurement reads/writes; a KV failure never changes the answer.
           // Captures only fixed source/cohort/server/event labels and a private daily
           // deduplication hash. Arguments, results and raw identities are not recorded.
